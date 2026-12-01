@@ -1,0 +1,26 @@
+name: Deploy Landing Page to Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "landing-page/**"
+      - ".github/workflows/deploy-pages.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - working-directory: landing-page
+        run: npm install && npm run build
+        env:
+          VITE_INSTANT_APP_ID: "044d4f1a-13e1-46a4-a95c-b6978da77231"
+      - run: npx --yes wrangler pages deploy landing-page/dist --project-name rmmbr-landing-page --branch main
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
