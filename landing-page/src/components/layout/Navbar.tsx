@@ -22,6 +22,7 @@ const Navbar: React.FC = () => {
   const navItems = [
     { label: "Features", href: "#features" },
     { label: "Code Examples", href: "#code-examples" },
+    { label: "Pricing", href: "#pricing" },
     { label: "Tokens", href: "/tokens" },
   ];
 

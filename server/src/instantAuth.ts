@@ -7,16 +7,37 @@ const redisKey = {
   instantTokenAuth: joinColon("instant-token-auth"),
 };
 
-const getInstantAdminDb = () => {
+export const INSTANT_API_URI = "https://api.instantdb.uriv.me";
+
+export const getInstantAdminDb = () => {
   const instantAppId = Deno.env.get("INSTANT_APP_ID");
   const instantAdminToken = Deno.env.get("INSTANT_ADMIN_TOKEN");
   return (instantAppId && instantAdminToken)
     ? init({
       appId: instantAppId,
       adminToken: instantAdminToken,
-      apiURI: "https://api.instantdb.uriv.me",
+      apiURI: INSTANT_API_URI,
     })
     : null;
+};
+
+export type VerifiedInstantUser = {
+  id: string;
+  email?: string | null;
+};
+
+export const verifyInstantUserToken = async (
+  refreshToken: string,
+): Promise<VerifiedInstantUser | null> => {
+  const instantAdminDb = getInstantAdminDb();
+  if (!instantAdminDb || !refreshToken) return null;
+  try {
+    const user = await instantAdminDb.auth.verifyToken(refreshToken);
+    if (!user?.id) return null;
+    return { id: user.id, email: user.email ?? null };
+  } catch {
+    return null;
+  }
 };
 
 const getTokenCacheTtlSeconds = () =>

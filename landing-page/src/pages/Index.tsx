@@ -4,6 +4,7 @@ import Footer from "@/components/layout/Footer";
 import Hero from "@/components/sections/Hero";
 import Features from "@/components/sections/Features";
 import CodeExample from "@/components/sections/CodeExample";
+import Pricing from "@/components/sections/Pricing";
 
 const Index: React.FC = () => {
   return (
@@ -13,6 +14,7 @@ const Index: React.FC = () => {
         <Hero />
         <Features />
         <CodeExample />
+        <Pricing />
       </main>
       <Footer />
     </div>

@@ -15,6 +15,14 @@ const schema = i.schema({
       revokedAt: i.date().optional().indexed(),
       expiresAt: i.date().optional().indexed(),
     }),
+    billingAccounts: i.entity({
+      plan: i.string().indexed(),
+      stripeCustomerId: i.string().optional().indexed(),
+      stripeSubscriptionId: i.string().optional().indexed(),
+      subscriptionStatus: i.string().optional(),
+      currentPeriodEnd: i.date().optional(),
+      updatedAt: i.date(),
+    }),
   },
   links: {
     serviceTokenOwner: {
@@ -28,6 +36,19 @@ const schema = i.schema({
         on: "$users",
         has: "many",
         label: "serviceTokens",
+      },
+    },
+    billingAccountOwner: {
+      forward: {
+        on: "billingAccounts",
+        has: "one",
+        label: "$user",
+        required: true,
+      },
+      reverse: {
+        on: "$users",
+        has: "one",
+        label: "billingAccount",
       },
     },
   },

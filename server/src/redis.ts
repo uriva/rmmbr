@@ -128,6 +128,10 @@ export const redisClient = {
       : execRedis([["MGET", ...keys]]).then((r) => r[0] ?? []),
   lrange: (key: string, start: number, stop: number): Promise<string[]> =>
     execRedis([["LRANGE", key, start, stop]]).then((r) => r[0] ?? []),
+  incr: (key: string, ex?: number): Promise<number> =>
+    execRedis(ex ? [["INCR", key], ["EXPIRE", key, ex]] : [["INCR", key]]).then(
+      (r) => Number(r[0] ?? 0),
+    ),
   tx: () => {
     const queued: (string | number)[][] = [];
     return {

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { cn } from "@/lib/utils";
+import { INSTANTDB_APP_URL } from "@/lib/links";
 import FadeIn from "../ui-custom/FadeIn";
 import Terminal from "../ui-custom/Terminal";
 
@@ -11,65 +12,48 @@ const CodeExample: React.FC = () => {
   const typescriptCode = `import { cache } from "rmmbr";
 
 const cacher = cache({
-  cacheId: "openai-completions",
-  ttl: 60 * 60 * 24, // Values will expire after one day
-  token: "YOUR_RMMBR_TOKEN", // Optional - enables cloud persistence
+  cacheId: "llm-completions",
+  ttl: 60 * 60 * 24, // Expire after 1 day (max 90 days)
+  token: process.env.RMMBR_TOKEN, // Get a token at hi.rmmbr.net/tokens
   url: "https://rmmbr.net",
-  encryptionKey: "YOUR_ENCRYPTION_KEY", // Optional - enables e2e encryption
+  encryptionKey: process.env.RMMBR_KEY, // Optional - enables e2e encryption
 });
 
 // Your expensive API call
 const generateCompletion = async (prompt: string) => {
-  console.log("Calling OpenAI API...");
-  ...
+  console.log("Calling upstream API...");
+  const response = await fetch("https://api.example.com/complete", {
+    method: "POST",
+    body: JSON.stringify({ prompt }),
+  });
   return response.json();
 };
 
-// Cached version - will only call the API if not in cache
-const cachedGenerateCompletion = cacher(generateCompletion);
+const cachedGenerate = cacher(generateCompletion);
 
-// Usage
-const result = await cachedGenerateCompletion("Tell me a joke about caching");
-console.log(result);
-
-// Subsequent calls with the same prompt will use the cache!
-const cachedResult = await cachedGenerateCompletion("Tell me a joke about caching");`;
+// First call runs the function; subsequent calls return from cloud cache
+const result = await cachedGenerate("Tell me a joke about caching");
+console.log(result);`;
 
   const pythonCode = `import asyncio
-import openai
+import os
 import rmmbr
 
-openai.api_key = "YOUR_OPENAI_API_KEY"
-
 @rmmbr.cache(
-    "grammar-checks-cache",     # Cache name
-    60 * 60 * 24,               # TTL is one day
-    "YOUR_ENCRYPTION_KEY",      # Optional encryption key
-    "https://rmmbr.net",        # Service URL
-    "YOUR_RMMBR_TOKEN",         # Optional - enables cloud persistence
+    "llm-completions",
+    60 * 60 * 24,                   # TTL in seconds (max 90 days)
+    os.environ.get("RMMBR_KEY"),    # Optional e2e encryption key
+    "https://rmmbr.net",
+    os.environ["RMMBR_TOKEN"],      # Get a token at hi.rmmbr.net/tokens
 )
-async def fix_grammar(sentence: str):
-    print("Sending request to OpenAI...")
-    return await openai.Completion.acreate(
-        model="text-davinci-003",
-        prompt="Correct this to standard English:\\n\\n" + sentence,
-        temperature=0,
-        max_tokens=60,
-        top_p=1.0,
-        frequency_penalty=0.0,
-        presence_penalty=0.0,
-    )
+async def expensive_call(prompt: str):
+    print("Calling upstream API...")
+    return {"prompt": prompt, "answer": "cached result"}
 
 async def main():
-    # First call - will invoke the API
-    result = await fix_grammar("She no went to the market.")
-    print(result)
-    
-    # Second call - will use the cache!
-    cached_result = await fix_grammar("She no went to the market.")
-    print(cached_result)
-    
-    # Make sure any pending writes complete before program exit
+    # First call invokes the function; second call reads from cache
+    print(await expensive_call("Tell me a joke about caching"))
+    print(await expensive_call("Tell me a joke about caching"))
     await rmmbr.wait_all_writes()
 
 asyncio.run(main())`;
@@ -85,8 +69,14 @@ asyncio.run(main())`;
           </FadeIn>
           <FadeIn delay={200}>
             <p className="text-lg text-muted-foreground">
-              Just a few lines of code to implement persistent caching in your
-              application. No complex setup required.
+              Install the package, grab a token from{" "}
+              <a
+                href={INSTANTDB_APP_URL}
+                className="text-rmmbr-400 hover:underline"
+              >
+                /tokens
+              </a>
+              , and wrap your async functions in a few lines of code.
             </p>
           </FadeIn>
         </div>
@@ -94,8 +84,9 @@ asyncio.run(main())`;
         <div className="bg-muted rounded-xl shadow-lg overflow-hidden border border-border max-w-4xl mx-auto">
           <div className="flex border-b border-border">
             <button
+              type="button"
               className={cn(
-                "py-3 px-6 text-sm font-medium flex-1 transition-colors",
+                "py-3 px-6 text-sm font-medium flex-1 transition-colors cursor-pointer",
                 activeTab === "typescript"
                   ? "bg-card text-rmmbr-400 border-b-2 border-rmmbr-500"
                   : "bg-muted text-muted-foreground hover:bg-muted/80",
@@ -105,8 +96,9 @@ asyncio.run(main())`;
               JavaScript / TypeScript
             </button>
             <button
+              type="button"
               className={cn(
-                "py-3 px-6 text-sm font-medium flex-1 transition-colors",
+                "py-3 px-6 text-sm font-medium flex-1 transition-colors cursor-pointer",
                 activeTab === "python"
                   ? "bg-card text-rmmbr-400 border-b-2 border-rmmbr-500"
                   : "bg-muted text-muted-foreground hover:bg-muted/80",
@@ -141,14 +133,18 @@ asyncio.run(main())`;
         <div className="mt-12 text-center">
           <FadeIn>
             <div className="inline-block rounded-lg px-4 py-2 bg-muted text-muted-foreground text-sm mb-2">
-              CLI Installation
+              Install SDK
             </div>
           </FadeIn>
           <FadeIn delay={200}>
             <Terminal
-              code="curl -s https://raw.githubusercontent.com/uriva/rmmbr/main/cli/install.sh | sudo bash"
+              code={activeTab === "typescript"
+                ? "npm install rmmbr   # or: deno add jsr:@uri/rmmbr"
+                : "pip install rmmbr"}
               language="bash"
-              title="Install rmmbr CLI"
+              title={activeTab === "typescript"
+                ? "JavaScript / TypeScript"
+                : "Python"}
               className="max-w-2xl mx-auto"
             />
           </FadeIn>

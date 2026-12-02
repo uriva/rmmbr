@@ -25,6 +25,14 @@ const rules = {
       delete: "auth.id != null && auth.id in data.ref('$user.id')",
     },
   },
+  billingAccounts: {
+    allow: {
+      view: "auth.id != null && auth.id in data.ref('$user.id')",
+      create: "false",
+      update: "false",
+      delete: "false",
+    },
+  },
   attrs: {
     allow: {
       create: "false",

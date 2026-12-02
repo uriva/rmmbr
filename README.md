@@ -31,74 +31,48 @@ switching.
 
 `rmmbr` provides APIs in Python and JavaScript/TypeScript.
 
-If token is provided, the library will persist the cache across devices,
-otherwise everything would be stored in a file under a `.rmmbr` directory.
+If a token is provided, the library persists the cache in the cloud across
+devices; otherwise it falls back to local file caching under a `.rmmbr`
+directory.
 
-Install the CLI tool:
+### Get a service token
 
-```sh
-curl -s https://raw.githubusercontent.com/uriva/rmmbr/main/cli/install.sh | sudo bash
-```
-
-Produce a service token:
-
-```sh
-rmmbr login
-rmmbr token -g
-```
-
-For sensitive data, you can e2e encrypt it by adding an encryption key
-parameter.
-
-Produce an encryption key:
+1. Visit [https://hi.rmmbr.net/tokens](https://hi.rmmbr.net/tokens) and sign in
+   with your email.
+2. Create a service token and copy it once (`rmmbr_sk_...`).
+3. Optional: generate a 32-byte encryption key for client-side E2EE:
 
 ```sh
-rmmbr secret
+openssl rand -base64 32
 ```
 
 ### Python
 
-Here's a python example showing use with OpenAI's API.
-
-Try running this twice. In the second time you will notice no print occurs.
-
 ```sh
 pip install rmmbr
-pip install openai
 ```
 
 ```python
 import asyncio
-import openai
+import os
 import rmmbr
-
-openai.api_key = "<your openai api key>"
 
 
 @rmmbr.cache(
-    "grammar checks cache",
-    60 * 60 * 24, # TTL is one day.
-    "Cqq33cbHu9AEUaP_wS3LCDQN7wy40XKWzALoPHbU5S8=",  # encryption key, or None if not required
+    "llm-completions",
+    60 * 60 * 24,                 # TTL in seconds (max 90 days)
+    os.environ.get("RMMBR_KEY"),  # Optional encryption key, or None
     "https://rmmbr.net",
-    "<your rmmbr api key>",
+    os.environ["RMMBR_TOKEN"],    # Service token from hi.rmmbr.net/tokens
 )
-async def fix_grmmar(sentence: str):
-    print("sending request to openai")
-    return await openai.Completion.acreate(
-        model="text-davinci-003",
-        prompt="Correct this to standard English:\n\n" + sentence,
-        temperature=0,
-        max_tokens=60,
-        top_p=1.0,
-        frequency_penalty=0.0,
-        presence_penalty=0.0,
-    )
+async def expensive_call(prompt: str):
+    print("calling upstream api")
+    return {"prompt": prompt, "answer": "cached result"}
 
 
 async def main():
-    print(await fix_grmmar("She no went to the market."))
-    # This is required only if you want to make sure a cache write occurs before
-    # the program ends.
+    print(await expensive_call("She no went to the market."))
+    # Ensures background cache writes finish before exit
     await rmmbr.wait_all_writes()
 
 
@@ -118,12 +92,18 @@ await wait_all_writes()
 
 ### Javascript / Typescript
 
-Add to your `deno.json` imports:
+Install from npm or JSR:
+
+```sh
+npm install rmmbr
+```
+
+Or add to your `deno.json` imports:
 
 ```json
 {
   "imports": {
-    "rmmbr": "jsr:@uri/rmmbr@0.1.0"
+    "rmmbr": "jsr:@uri/rmmbr@0.1.7"
   }
 }
 ```
@@ -184,10 +164,13 @@ await f(2); // would cause a call, because 2 is even
 
 ## Pricing
 
-| Tier        | Requests  | Total data stored | Max entry size | # Entries |
-| ----------- | --------- | ----------------- | -------------- | --------- |
-| Free        | 10,000    | 10 MB             | 1 KB           | 1000      |
-| \$100/month | 1,000,000 | 1 GB              | 100 KB         | Unlimited |
+| Tier         | Requests / month | Max entry size | Max TTL |
+| ------------ | ---------------- | -------------- | ------- |
+| Free         | 10,000           | 64 KB          | 90 days |
+| Pro ($19/mo) | 1,000,000        | 1 MB           | 90 days |
+
+Sign up, create tokens, and upgrade or manage your subscription self-serve at
+[https://hi.rmmbr.net/tokens](https://hi.rmmbr.net/tokens).
 
 ## Regions
 
@@ -282,12 +265,10 @@ Manual run option:
 
 ### How do I sign up?
 
-Download the cli and run:
+Visit [https://hi.rmmbr.net/tokens](https://hi.rmmbr.net/tokens), sign in with
+your email, and create a service token.
 
-```sh
-rmmbr login
-```
+### How do I upgrade or cancel?
 
-### How do I change tier?
-
-We will contact you when your exceeds the free tier.
+Upgrade to Pro ($19/month) or manage/cancel your subscription self-serve via
+Stripe at [https://hi.rmmbr.net/tokens](https://hi.rmmbr.net/tokens).

@@ -2,6 +2,17 @@ import { app, authenticated, Response404 } from "./webFramework.ts";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
 import { memCache } from "../../client/src/index.ts";
+import {
+  getUserPlan,
+  handleBillingCheckout,
+  handleBillingPortal,
+  handleBillingStatus,
+  handleBillingSync,
+  handleCorsPreflight,
+  PLAN_LIMITS,
+  recordUsage,
+  UPGRADE_URL,
+} from "./billing.ts";
 import { verifyInstantToken } from "./instantAuth.ts";
 import { redisClient } from "./redis.ts";
 
@@ -19,10 +30,17 @@ const redisKey = {
   apiTokenToUser: joinColon("api-token"),
 };
 
-const verifyApiToken = async (token: string): Promise<string | null> => {
+type ApiAuthContext = {
+  uid: string;
+  legacy: boolean;
+};
+
+const verifyApiToken = async (token: string): Promise<ApiAuthContext | null> => {
   const legacyUid = await redisClient.get(redisKey.apiTokenToUser(token));
-  if (legacyUid) return legacyUid;
-  return await verifyInstantToken(token);
+  if (legacyUid) return { uid: legacyUid, legacy: true };
+  const instantUid = await verifyInstantToken(token);
+  if (instantUid) return { uid: instantUid, legacy: false };
+  return null;
 };
 
 const verifyAuth0 = (token: string): Promise<string | null> =>
@@ -36,9 +54,56 @@ type ApiTokenAction = { action: "create" } | {
   tokenId: string;
 };
 
-const rootHandler = async (request: Request, uid: string) => {
+const utf8ByteLength = (str: string) => new TextEncoder().encode(str).length;
+
+const rootHandler = async (request: Request, auth: ApiAuthContext) => {
+  const { uid, legacy } = auth;
   const { method, params } = await request.json();
   console.log("incoming request", method);
+
+  if (!legacy) {
+    const plan = await getUserPlan(uid);
+    const limits = PLAN_LIMITS[plan];
+
+    if (method === "set" || method === "kv:set") {
+      const serialized = JSON.stringify(params?.value);
+      const sizeBytes = utf8ByteLength(serialized);
+      if (sizeBytes > limits.maxEntryBytes) {
+        return new Response(
+          JSON.stringify({
+            error:
+              `Entry size (${sizeBytes} bytes) exceeds ${plan} plan limit (${limits.maxEntryBytes} bytes).`,
+            plan,
+            maxEntryBytes: limits.maxEntryBytes,
+            upgradeUrl: UPGRADE_URL,
+          }),
+          {
+            status: 413,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+    }
+
+    const monthlyCount = await recordUsage(uid);
+    if (monthlyCount > limits.monthlyRequests) {
+      return new Response(
+        JSON.stringify({
+          error:
+            `Monthly request limit (${limits.monthlyRequests.toLocaleString()}) exceeded for ${plan} plan.`,
+          plan,
+          limit: limits.monthlyRequests,
+          usage: monthlyCount,
+          upgradeUrl: UPGRADE_URL,
+        }),
+        {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+  }
+
   if (method === "get") {
     const { cacheId, key } = params;
     return new Response(
@@ -158,6 +223,22 @@ export const handleRequest = app({
         ),
     ),
     POST: authenticated(verifyAuth0, apiTokenPostHandler),
+  },
+  "/billing/status": {
+    GET: handleBillingStatus,
+    OPTIONS: handleCorsPreflight,
+  },
+  "/billing/sync": {
+    POST: handleBillingSync,
+    OPTIONS: handleCorsPreflight,
+  },
+  "/billing/checkout": {
+    POST: handleBillingCheckout,
+    OPTIONS: handleCorsPreflight,
+  },
+  "/billing/portal": {
+    POST: handleBillingPortal,
+    OPTIONS: handleCorsPreflight,
   },
 });
 
