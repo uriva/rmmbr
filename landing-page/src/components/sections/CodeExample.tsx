@@ -147,6 +147,7 @@ asyncio.run(main())`;
           <FadeIn delay={200}>
             <Terminal
               code="curl -s https://raw.githubusercontent.com/uriva/rmmbr/main/cli/install.sh | sudo bash"
+              language="bash"
               title="Install rmmbr CLI"
               className="max-w-2xl mx-auto"
             />

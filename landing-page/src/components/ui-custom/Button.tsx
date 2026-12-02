@@ -42,58 +42,37 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     };
 
     const widthClass = fullWidth ? "w-full" : "";
+    const composedClassName = cn(
+      baseStyles,
+      variants[variant],
+      sizes[size],
+      widthClass,
+      className,
+    );
+
+    const content = (
+      <>
+        {icon && iconPosition === "left" && (
+          <span className="mr-2">{icon}</span>
+        )}
+        {children}
+        {icon && iconPosition === "right" && (
+          <span className="ml-2">{icon}</span>
+        )}
+      </>
+    );
 
     if (href) {
-      // Use type assertion to avoid TypeScript errors
-      const anchorProps = {} as React.AnchorHTMLAttributes<HTMLAnchorElement>;
-      for (const key in props) {
-        if (Object.prototype.hasOwnProperty.call(props, key)) {
-          // @ts-ignore - we know this might not be type-safe but it's a workaround
-          anchorProps[key] = props[key];
-        }
-      }
-
       return (
-        <a
-          className={cn(
-            baseStyles,
-            variants[variant],
-            sizes[size],
-            widthClass,
-            className,
-          )}
-          href={href}
-          {...anchorProps}
-        >
-          {icon && iconPosition === "left" && (
-            <span className="mr-2">{icon}</span>
-          )}
-          {children}
-          {icon && iconPosition === "right" && (
-            <span className="ml-2">{icon}</span>
-          )}
+        <a className={composedClassName} href={href}>
+          {content}
         </a>
       );
     }
 
     return (
-      <button
-        className={cn(
-          baseStyles,
-          variants[variant],
-          sizes[size],
-          widthClass,
-          className,
-        )}
-        ref={ref}
-        {...props}
-      >
-        {icon && iconPosition === "left" && <span className="mr-2">{icon}
-        </span>}
-        {children}
-        {icon && iconPosition === "right" && (
-          <span className="ml-2">{icon}</span>
-        )}
+      <button className={composedClassName} ref={ref} {...props}>
+        {content}
       </button>
     );
   },

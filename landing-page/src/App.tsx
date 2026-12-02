@@ -1,29 +1,38 @@
-import { Toaster } from "@/components/ui/toaster";
-import { Toaster as Sonner } from "@/components/ui/sonner";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Toaster } from "@/components/ui/toast";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import Tokens from "./pages/Tokens";
 
-const queryClient = new QueryClient();
+const normalizePath = (pathname: string) => {
+  const trimmed = pathname.replace(/\/+$/, "");
+  return trimmed || "/";
+};
 
-const App = () => (
-  <QueryClientProvider client={queryClient}>
-    <TooltipProvider>
+const App = () => {
+  const [pathname, setPathname] = useState(() =>
+    normalizePath(window.location.pathname)
+  );
+
+  useEffect(() => {
+    const onPopState = () =>
+      setPathname(normalizePath(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const renderPage = () => {
+    if (pathname === "/") return <Index />;
+    if (pathname === "/tokens") return <Tokens />;
+    return <NotFound />;
+  };
+
+  return (
+    <>
       <Toaster />
-      <Sonner />
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Index />} />
-          <Route path="/tokens" element={<Tokens />} />
-          {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </BrowserRouter>
-    </TooltipProvider>
-  </QueryClientProvider>
-);
+      {renderPage()}
+    </>
+  );
+};
 
 export default App;

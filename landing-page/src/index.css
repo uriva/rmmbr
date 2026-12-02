@@ -1,46 +1,60 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+@theme {
+  --color-border: hsl(215 25% 22%);
+  --color-input: hsl(215 25% 22%);
+  --color-ring: hsl(210 100% 45%);
+  --color-background: hsl(215 25% 12%);
+  --color-foreground: hsl(210 40% 98%);
+
+  --color-primary: hsl(210 100% 45%);
+  --color-primary-foreground: hsl(210 40% 98%);
+
+  --color-secondary: hsl(215 25% 20%);
+  --color-secondary-foreground: hsl(210 40% 90%);
+
+  --color-destructive: hsl(0 84.2% 60.2%);
+  --color-destructive-foreground: hsl(210 40% 98%);
+
+  --color-muted: hsl(215 25% 18%);
+  --color-muted-foreground: hsl(215 20% 65%);
+
+  --color-accent: hsl(215 25% 20%);
+  --color-accent-foreground: hsl(210 40% 90%);
+
+  --color-popover: hsl(215 25% 14%);
+  --color-popover-foreground: hsl(210 40% 98%);
+
+  --color-card: hsl(215 25% 14%);
+  --color-card-foreground: hsl(210 40% 98%);
+
+  --color-rmmbr-50: #eaf3ff;
+  --color-rmmbr-100: #d3e5ff;
+  --color-rmmbr-200: #add0fe;
+  --color-rmmbr-300: #7bb5fc;
+  --color-rmmbr-400: #4792f6;
+  --color-rmmbr-500: #2170eb;
+  --color-rmmbr-600: #0e51cc;
+  --color-rmmbr-700: #0b40a5;
+  --color-rmmbr-800: #103676;
+  --color-rmmbr-900: #102d5e;
+  --color-rmmbr-950: #091a3a;
+
+  --radius-lg: 0.5rem;
+  --radius-md: calc(0.5rem - 2px);
+  --radius-sm: calc(0.5rem - 4px);
+
+  --shadow-glass: 0 4px 30px rgba(0, 0, 0, 0.1);
+}
 
 @layer base {
-  :root {
-    --background: 215 25% 12%;
-    --foreground: 210 40% 98%;
-
-    --card: 215 25% 14%;
-    --card-foreground: 210 40% 98%;
-
-    --popover: 215 25% 14%;
-    --popover-foreground: 210 40% 98%;
-
-    --primary: 210 100% 45%;
-    --primary-foreground: 210 40% 98%;
-
-    --secondary: 215 25% 20%;
-    --secondary-foreground: 210 40% 90%;
-
-    --muted: 215 25% 18%;
-    --muted-foreground: 215 20% 65%;
-
-    --accent: 215 25% 20%;
-    --accent-foreground: 210 40% 90%;
-
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-
-    --border: 215 25% 22%;
-    --input: 215 25% 22%;
-    --ring: 210 100% 45%;
-
-    --radius: 0.5rem;
-  }
-
   * {
-    @apply border-border;
+    border-color: var(--color-border);
   }
 
   body {
-    @apply bg-background text-foreground;
+    background-color: var(--color-background);
+    color: var(--color-foreground);
     font-feature-settings: "rlig" 1, "calt" 1;
     font-family:
       ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
@@ -50,22 +64,50 @@
   }
 
   h1, h2, h3, h4, h5, h6 {
-    @apply tracking-tight font-medium;
+    letter-spacing: -0.025em;
+    font-weight: 500;
     font-family:
       ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
       Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   }
 
   h1 {
-    @apply text-4xl md:text-5xl lg:text-6xl;
+    font-size: 2.25rem;
+    line-height: 2.5rem;
   }
 
   h2 {
-    @apply text-3xl md:text-4xl;
+    font-size: 1.875rem;
+    line-height: 2.25rem;
   }
 
   h3 {
-    @apply text-2xl md:text-3xl;
+    font-size: 1.5rem;
+    line-height: 2rem;
+  }
+
+  @media (min-width: 768px) {
+    h1 {
+      font-size: 3rem;
+      line-height: 1;
+    }
+
+    h2 {
+      font-size: 2.25rem;
+      line-height: 2.5rem;
+    }
+
+    h3 {
+      font-size: 1.875rem;
+      line-height: 2.25rem;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    h1 {
+      font-size: 3.75rem;
+      line-height: 1;
+    }
   }
 
   code, pre {
@@ -75,102 +117,47 @@
   }
 }
 
-@layer utilities {
-  .glass {
-    @apply bg-white/5 backdrop-blur-md border border-white/10 shadow-glass;
-  }
-
-  .glass-dark {
-    @apply bg-foreground/5 backdrop-blur-md border border-foreground/10 shadow-glass;
-  }
-
-  .text-balance {
-    text-wrap: balance;
-  }
-}
-
-/* Animation delay utilities */
-.animation-delay-100 {
-  animation-delay: 100ms;
-}
-.animation-delay-200 {
-  animation-delay: 200ms;
-}
-.animation-delay-300 {
-  animation-delay: 300ms;
-}
-.animation-delay-400 {
-  animation-delay: 400ms;
-}
-.animation-delay-500 {
-  animation-delay: 500ms;
-}
-.animation-delay-600 {
-  animation-delay: 600ms;
-}
-.animation-delay-700 {
-  animation-delay: 700ms;
-}
-.animation-delay-800 {
-  animation-delay: 800ms;
-}
-
-/* Terminal code styling - these will be supplementary to syntax highlighting */
+/* Terminal code syntax highlighting */
 .terminal-code {
-  @apply font-mono text-sm leading-relaxed;
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+  font-size: 0.875rem;
+  line-height: 1.625;
 }
 
-.terminal-code .token.comment {
-  @apply text-gray-500;
+.terminal-code .token-comment {
+  color: #6b7280;
 }
 
-.terminal-code .token.string {
-  @apply text-green-400;
+.terminal-code .token-string {
+  color: #4ade80;
 }
 
-.terminal-code .token.number {
-  @apply text-amber-400;
+.terminal-code .token-number {
+  color: #fbbf24;
 }
 
-.terminal-code .token.function {
-  @apply text-purple-400;
+.terminal-code .token-function {
+  color: #c084fc;
 }
 
-.terminal-code .token.keyword {
-  @apply text-rmmbr-400;
+.terminal-code .token-keyword {
+  color: #4792f6;
 }
 
-.terminal-code .token.operator {
-  @apply text-rmmbr-300;
+.terminal-code .token-operator {
+  color: #7bb5fc;
 }
 
-.terminal-code .token.boolean {
-  @apply text-amber-400;
+.terminal-code .token-boolean {
+  color: #fbbf24;
 }
 
-.terminal-code .token.property {
-  @apply text-blue-400;
+.terminal-code .token-property {
+  color: #60a5fa;
 }
 
-.terminal-code .token.punctuation {
-  @apply text-muted-foreground;
-}
-
-/* Hide scrollbar but allow scrolling */
-.hide-scrollbar {
-  -ms-overflow-style: none; /* IE and Edge */
-  scrollbar-width: none; /* Firefox */
-}
-
-.hide-scrollbar::-webkit-scrollbar {
-  display: none; /* Chrome, Safari, Opera */
-}
-
-/* For masking effects */
-.mask-gradient-r {
-  mask-image: linear-gradient(to right, black 85%, transparent 100%);
-}
-
-.mask-gradient-b {
-  mask-image: linear-gradient(to bottom, black 85%, transparent 100%);
+.terminal-code .token-punctuation {
+  color: hsl(215 20% 65%);
 }

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { id } from "@instantdb/react";
 import { Copy, KeyRound, LogOut, Shield, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/toast";
 import { hasInstantAppId, instantAppId, instantDb } from "@/lib/instant";
 import {
   generateServiceToken,
