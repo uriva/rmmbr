@@ -3,6 +3,7 @@ import {
   decrypt,
   encrypt,
   inputToCacheKey,
+  isEncrypted,
   jsonStableStringify,
 } from "./crypto.ts";
 
@@ -446,11 +447,8 @@ const kvMgetRaw = (params: CloudCacheParams) => (keys: string[]) =>
   );
 
 const decryptValue = (encryptionKey: string) => (value: unknown) =>
-  value && typeof value === "object" && value !== null &&
-    "cipher" in value && "iv" in value
-    ? decrypt(encryptionKey)(value as { cipher: string; iv: string }).then(
-      JSON.parse,
-    )
+  isEncrypted(value)
+    ? decrypt(encryptionKey)(value).then(JSON.parse)
     : Promise.resolve(value);
 
 const encryptValue = (encryptionKey: string) => (value: unknown) =>

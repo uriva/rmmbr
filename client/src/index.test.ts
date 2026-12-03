@@ -335,6 +335,8 @@ Deno.test("remote kv encryption", async () => {
     }),
   }).then((x) => x.json());
   assertEquals(typeof raw, "object");
+  assertEquals(raw.v, 2);
+  assertEquals(raw.alg, "AES-256-GCM");
   assertEquals("cipher" in raw, true);
   assertEquals("iv" in raw, true);
 });

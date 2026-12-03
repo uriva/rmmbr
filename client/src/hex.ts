@@ -12,7 +12,13 @@ export const hexToBuffer = (hex: string): ArrayBuffer => {
       "Expecting an even number of characters in the hexString",
     );
   }
-  const pairs = hex.match(/[\dA-F]{2}/gi);
-  const integers = pairs!.map((s) => parseInt(s, 16));
+  if (hex.length === 0) {
+    return new Uint8Array(0).buffer;
+  }
+  if (!/^[\da-fA-F]+$/.test(hex)) {
+    throw new TypeError("Invalid hex string");
+  }
+  const pairs = hex.match(/[\dA-F]{2}/gi)!;
+  const integers = pairs.map((s) => parseInt(s, 16));
   return new Uint8Array(integers).buffer;
 };
