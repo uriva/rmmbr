@@ -55,59 +55,219 @@ const parseResp = (
   throw new Error(`Unknown RESP byte: ${type}`);
 };
 
-// deno-lint-ignore no-explicit-any
-const execRedis = (commands: (string | number)[][]): Promise<any[]> =>
+const WRITE_CHUNK_BYTES = 16 * 1024;
+const REDIS_TIMEOUT_MS = 10_000;
+
+type CloudflareSocket = {
+  readable: ReadableStream<Uint8Array>;
+  writable: WritableStream<Uint8Array>;
+  close: () => Promise<void>;
+};
+
+type CloudflareConnect = (
+  address: { hostname: string; port: number },
+) => CloudflareSocket;
+
+const getCloudflareConnect = (): CloudflareConnect | null => {
+  const fn = (globalThis as { __cf_connect?: unknown }).__cf_connect;
+  return typeof fn === "function" ? (fn as CloudflareConnect) : null;
+};
+
+const tryParseResponses = (
+  buf: Buffer,
+  expectedCount: number,
+  // deno-lint-ignore no-explicit-any
+): { done: true; results: any[] } | { done: false } => {
+  // deno-lint-ignore no-explicit-any
+  const results: any[] = [];
+  let offset = 0;
+  while (results.length < expectedCount) {
+    const parsed = parseResp(buf, offset);
+    if (!parsed) return { done: false };
+    if (parsed.value instanceof Error) {
+      throw parsed.value;
+    }
+    results.push(parsed.value);
+    offset = parsed.nextOffset;
+  }
+  return { done: true, results };
+};
+
+export const execRedisCloudflare = async (
+  connect: CloudflareConnect,
+  host: string,
+  port: number,
+  payload: Buffer,
+  expectedCount: number,
+  hasPassword: boolean,
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> => {
+  const socket = connect({ hostname: host, port });
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    socket.close().catch(() => {});
+  }, REDIS_TIMEOUT_MS);
+
+  const writer = socket.writable.getWriter();
+  const reader = socket.readable.getReader();
+
+  try {
+    const writePromise = (async () => {
+      for (
+        let offset = 0;
+        offset < payload.length;
+        offset += WRITE_CHUNK_BYTES
+      ) {
+        const end = Math.min(offset + WRITE_CHUNK_BYTES, payload.length);
+        await writer.write(
+          new Uint8Array(
+            payload.buffer,
+            payload.byteOffset + offset,
+            end - offset,
+          ),
+        );
+      }
+    })();
+
+    const readPromise = (async () => {
+      const chunks: Buffer[] = [];
+      while (true) {
+        const { value, done } = await reader.read();
+        if (value && value.byteLength > 0) {
+          chunks.push(
+            Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+          );
+          const combined = chunks.length === 1
+            ? chunks[0]
+            : Buffer.concat(chunks);
+          const parsed = tryParseResponses(combined, expectedCount);
+          if (parsed.done) {
+            return hasPassword ? parsed.results.slice(1) : parsed.results;
+          }
+        }
+        if (done) {
+          throw new Error(
+            timedOut
+              ? "Redis connection timed out"
+              : "Redis connection closed before completing response",
+          );
+        }
+      }
+    })();
+
+    const [, results] = await Promise.all([writePromise, readPromise]);
+    return results;
+  } catch (err) {
+    if (timedOut) {
+      throw new Error("Redis connection timed out");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+    reader.cancel().catch(() => {});
+    writer.close().catch(() => {});
+    socket.close().catch(() => {});
+  }
+};
+
+const execRedisNodeNet = (
+  host: string,
+  port: number,
+  payload: Buffer,
+  expectedCount: number,
+  hasPassword: boolean,
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> =>
   new Promise((resolve, reject) => {
-    const host = Deno.env.get("REDIS_URL") || "127.0.0.1";
-    const port = Number(Deno.env.get("REDIS_PORT") || 6379);
-    const password = Deno.env.get("REDIS_PASSWORD");
-    const allCommands: (string | number)[][] = [
-      ...(password ? [["AUTH", password]] : []),
-      ...commands,
-    ];
-    const expectedCount = allCommands.length;
-    const payload = Buffer.concat([
-      ...allCommands.map(encodeCommand),
-      encodeCommand(["QUIT"]),
-    ]);
     const socket = net.connect(port, host);
-    const timeout = setTimeout(() => {
+    let settled = false;
+    const finish = (err?: Error, results?: unknown[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
       socket.destroy();
-      reject(new Error("Redis connection timed out"));
-    }, 10000);
+      if (err) reject(err);
+      else resolve(results ?? []);
+    };
+    const timeout = setTimeout(() => {
+      finish(new Error("Redis connection timed out"));
+    }, REDIS_TIMEOUT_MS);
+
     let recvBuf = Buffer.alloc(0);
-    const tryParse = () => {
-      // deno-lint-ignore no-explicit-any
-      const results: any[] = [];
-      let offset = 0;
-      while (results.length < expectedCount) {
-        const parsed = parseResp(recvBuf, offset);
-        if (!parsed) return;
-        if (parsed.value instanceof Error) {
-          clearTimeout(timeout);
-          socket.destroy();
-          reject(parsed.value);
+    const writeChunks = (offset: number) => {
+      let cur = offset;
+      while (cur < payload.length && !settled) {
+        const end = Math.min(cur + WRITE_CHUNK_BYTES, payload.length);
+        const ok = socket.write(payload.subarray(cur, end));
+        cur = end;
+        if (!ok && cur < payload.length) {
+          socket.once("drain", () => writeChunks(cur));
           return;
         }
-        results.push(parsed.value);
-        offset = parsed.nextOffset;
       }
-      clearTimeout(timeout);
-      socket.destroy();
-      resolve(password ? results.slice(1) : results);
     };
+
     socket.on("error", (err) => {
-      clearTimeout(timeout);
-      reject(err);
+      finish(err);
+    });
+    socket.on("close", () => {
+      finish(new Error("Redis connection closed before completing response"));
     });
     socket.once("connect", () => {
-      socket.write(payload);
+      writeChunks(0);
     });
     socket.on("data", (chunk: Buffer) => {
       recvBuf = Buffer.concat([recvBuf, Buffer.from(chunk)]);
-      tryParse();
+      try {
+        const parsed = tryParseResponses(recvBuf, expectedCount);
+        if (parsed.done) {
+          finish(
+            undefined,
+            hasPassword ? parsed.results.slice(1) : parsed.results,
+          );
+        }
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   });
+
+export const execRedis = async (
+  commands: (string | number)[][],
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> => {
+  const host = Deno.env.get("REDIS_URL") || "127.0.0.1";
+  const port = Number(Deno.env.get("REDIS_PORT") || 6379);
+  const password = Deno.env.get("REDIS_PASSWORD");
+  const allCommands: (string | number)[][] = [
+    ...(password ? [["AUTH", password]] : []),
+    ...commands,
+  ];
+  const expectedCount = allCommands.length;
+  const payload = Buffer.concat([
+    ...allCommands.map(encodeCommand),
+    encodeCommand(["QUIT"]),
+  ]);
+  const cfConnect = getCloudflareConnect();
+  if (cfConnect) {
+    return await execRedisCloudflare(
+      cfConnect,
+      host,
+      port,
+      payload,
+      expectedCount,
+      Boolean(password),
+    );
+  }
+  return await execRedisNodeNet(
+    host,
+    port,
+    payload,
+    expectedCount,
+    Boolean(password),
+  );
+};
 
 export const redisClient = {
   get: (key: string): Promise<string | null> =>

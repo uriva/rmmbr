@@ -12,6 +12,8 @@ const cmd = new Deno.Command("deno", {
     "--external",
     "cloudflare:workers",
     "--external",
+    "cloudflare:sockets",
+    "--external",
     "node:*",
     "-o",
     workerOut,
@@ -112,7 +114,9 @@ code = code.replace(
 );
 
 const header = `import { env as __cf_env } from "cloudflare:workers";
+import { connect as __cf_connect } from "cloudflare:sockets";
 import { createRequire as __cf_createRequire } from "node:module";
+globalThis.__cf_connect = __cf_connect;
 const __cf_require = __cf_createRequire("file:///worker.js");
 globalThis.__dirname = "/";
 globalThis.__filename = "/worker.js";
