@@ -1,7 +1,6 @@
 import { app, authenticated, Response404 } from "./webFramework.ts";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-import { memCache } from "../../client/src/index.ts";
 import {
   getUserPlan,
   handleBillingCheckout,
@@ -35,7 +34,52 @@ type ApiAuthContext = {
   legacy: boolean;
 };
 
-const verifyApiToken = async (token: string): Promise<ApiAuthContext | null> => {
+type TtlCacheEntry<T> = { value: T; storedAt: number };
+
+/** Value-only TTL LRU cache that never shares unsettled in-flight Promises across requests. */
+export const createValueTtlCache = <T>(
+  fn: (key: string) => Promise<T | null>,
+  { ttlMs, maxKeys = 100, now = Date.now }: {
+    ttlMs: number;
+    maxKeys?: number;
+    now?: () => number;
+  },
+): (key: string) => Promise<T | null> => {
+  const entries = new Map<string, TtlCacheEntry<T>>();
+  const isExpired = (entry: TtlCacheEntry<T>, currentMs: number) =>
+    currentMs - entry.storedAt > ttlMs;
+
+  return async (key: string): Promise<T | null> => {
+    const currentMs = now();
+    const cached = entries.get(key);
+    if (cached !== undefined) {
+      entries.delete(key);
+      if (!isExpired(cached, currentMs)) {
+        entries.set(key, cached);
+        return cached.value;
+      }
+    }
+    const value = await fn(key);
+    if (value !== null) {
+      const writeMs = now();
+      entries.delete(key);
+      entries.set(key, { value, storedAt: writeMs });
+      for (const [k, entry] of entries) {
+        if (isExpired(entry, writeMs)) entries.delete(k);
+      }
+      while (entries.size > maxKeys) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    }
+    return value;
+  };
+};
+
+const verifyApiToken = async (
+  token: string,
+): Promise<ApiAuthContext | null> => {
   const legacyUid = await redisClient.get(redisKey.apiTokenToUser(token));
   if (legacyUid) return { uid: legacyUid, legacy: true };
   const instantUid = await verifyInstantToken(token);
@@ -205,7 +249,7 @@ const getApiTokens = (uid: string) =>
 export const handleRequest = app({
   "/": {
     POST: authenticated(
-      memCache({ ttl: 60 * 5 })(verifyApiToken),
+      createValueTtlCache(verifyApiToken, { ttlMs: 5 * 60 * 1000 }),
       rootHandler,
     ),
     GET: () =>
