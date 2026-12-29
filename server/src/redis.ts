@@ -269,7 +269,14 @@ export const execRedis = async (
   );
 };
 
+export const execRedisPipeline = (
+  commands: (string | number)[][],
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> =>
+  commands.length === 0 ? Promise.resolve([]) : execRedis(commands);
+
 export const redisClient = {
+  pipeline: execRedisPipeline,
   get: (key: string): Promise<string | null> =>
     execRedis([["GET", key]]).then((r) => r[0] ?? null),
   set: (

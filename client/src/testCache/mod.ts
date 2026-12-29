@@ -1,0 +1,72 @@
+export {
+  cacheSchemaVersion,
+  createRmmbrRemoteClient,
+  defaultRmmbrUrl,
+  drainPendingWrites,
+  entryPathForTest,
+  isTestCacheEntryShape,
+  prefetchRemoteCacheEntries,
+  readCacheEntry,
+  remoteDrainTimeoutMs,
+  remoteKeyForTest,
+  remoteMaxEntryBytes,
+  remoteMgetBatchSize,
+  remoteTtlSeconds,
+  verifyCacheEntry,
+  verifyParsedCacheEntry,
+  writeCacheEntry,
+  writeRemoteCacheEntry,
+} from "./cacheStore.ts";
+export {
+  computeEnvFingerprint,
+  computeRuntimeFingerprint,
+  createHashContext,
+  type HashContext,
+  loadEffectiveEnv,
+  parseDotenvText,
+  sha256Bytes,
+  sha256Text,
+  shouldExcludeByTestMode,
+} from "./hashing.ts";
+export {
+  discoverTestFiles,
+  hasValidSelfCoverage,
+  parseCliArgs,
+  type ParsedCliResult,
+  parseShardSpec,
+  runCachedTests,
+  runCachedTestsCli,
+  type RunCachedTestsSummary,
+  selectShard,
+  usageText,
+} from "./runner.ts";
+export {
+  collectStaticFileDeps,
+  extractStaticFileDepsFromSource,
+} from "./staticDeps.ts";
+export { extractTopLevelSkeleton } from "./topLevelSkeleton.ts";
+export type {
+  CacheCheckResult,
+  CacheGranularity,
+  DynamicPolicyResolver,
+  ExtraStaticDepsExtractor,
+  GlobExcludeTestMode,
+  GlobPolicy,
+  RemoteCacheClient,
+  RunnerOptions,
+  ShardSpec,
+  StaticFileDeps,
+  TestCacheConfig,
+  TestCacheEntry,
+  TestExecutionResult,
+  TopLevelDepHashes,
+  V8FileCoverageSummary,
+} from "./types.ts";
+export {
+  collectV8CoverageFromDir,
+  parseV8CoverageEntries,
+  repoUrlPrefixFor,
+  type V8CoverageRange,
+  type V8FunctionCoverage,
+  type V8ScriptCoverage,
+} from "./v8Coverage.ts";

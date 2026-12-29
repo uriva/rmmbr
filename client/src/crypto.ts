@@ -58,7 +58,8 @@ const getLegacyV1Key = (scope: "decrypt", key: string): Promise<CryptoKey> =>
     [scope],
   );
 
-const sha256 = (x: string) => sjcl.codec.hex.fromBits(sjcl.hash.sha256.hash(x));
+export const sha256 = (x: string): string =>
+  sjcl.codec.hex.fromBits(sjcl.hash.sha256.hash(x));
 
 export type EncryptedV2 = {
   v: 2;
