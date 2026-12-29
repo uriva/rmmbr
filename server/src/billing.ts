@@ -280,8 +280,9 @@ const syncUserBillingFromStripe = async (
       session?.customer_details?.email || session?.customer_email || "",
     ).toLowerCase();
     const userEmail = String(user.email || "").toLowerCase();
-    const matchesOwner = sessionUserId === user.id ||
-      (Boolean(userEmail) && sessionEmail === userEmail);
+    const matchesOwner = sessionUserId
+      ? sessionUserId === user.id
+      : (Boolean(userEmail) && sessionEmail === userEmail);
 
     if (!matchesOwner) {
       throw new Error("Checkout session does not belong to this account.");
@@ -299,6 +300,12 @@ const syncUserBillingFromStripe = async (
       matchedSub = await stripeGet(
         `subscriptions/${encodeURIComponent(session.subscription)}`,
       );
+    }
+
+    const isRmmbrSession = session?.metadata?.app === "rmmbr" ||
+      (matchedSub != null && isRmmbrSubscription(matchedSub));
+    if (!isRmmbrSession) {
+      throw new Error("Checkout session does not belong to rmmbr.");
     }
   } else if (existing?.stripeSubscriptionId) {
     try {

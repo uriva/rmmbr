@@ -1,7 +1,6 @@
 import { app, authenticated, Response404 } from "./webFramework.ts";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-import { memCache } from "../../client/src/index.ts";
 import {
   handleBillingCheckout,
   handleBillingPortal,
@@ -39,6 +38,49 @@ export type ApiAuthContext = {
   legacy: boolean;
 };
 
+type TtlCacheEntry<T> = { value: T; storedAt: number };
+
+/** Value-only TTL LRU cache that never shares unsettled in-flight Promises across requests. */
+export const createValueTtlCache = <T>(
+  fn: (key: string) => Promise<T | null>,
+  { ttlMs, maxKeys = 100, now = Date.now }: {
+    ttlMs: number;
+    maxKeys?: number;
+    now?: () => number;
+  },
+): (key: string) => Promise<T | null> => {
+  const entries = new Map<string, TtlCacheEntry<T>>();
+  const isExpired = (entry: TtlCacheEntry<T>, currentMs: number) =>
+    currentMs - entry.storedAt > ttlMs;
+
+  return async (key: string): Promise<T | null> => {
+    const currentMs = now();
+    const cached = entries.get(key);
+    if (cached !== undefined) {
+      entries.delete(key);
+      if (!isExpired(cached, currentMs)) {
+        entries.set(key, cached);
+        return cached.value;
+      }
+    }
+    const value = await fn(key);
+    if (value !== null) {
+      const writeMs = now();
+      entries.delete(key);
+      entries.set(key, { value, storedAt: writeMs });
+      for (const [k, entry] of entries) {
+        if (isExpired(entry, writeMs)) entries.delete(k);
+      }
+      while (entries.size > maxKeys) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    }
+    return value;
+  };
+};
+
 const verifyApiToken = async (
   token: string,
 ): Promise<ApiAuthContext | null> => {
@@ -49,31 +91,16 @@ const verifyApiToken = async (
   return null;
 };
 
-const unauthenticatedSentinel = Symbol("unauthenticated");
-
 /**
- * Wraps an API token verifier with a 5-minute in-memory cache that ONLY caches
- * successful (non-null) auth contexts. Failed / transient null lookups are
- * never pinned in cache, preventing brief DB/Redis blips from causing 5-minute
- * 401 outages.
+ * Wraps an API token verifier with a 5-minute value-only TTL LRU cache that
+ * ONLY caches settled non-null auth contexts (never pins null failures or
+ * cross-request in-flight Promises).
  */
 export const makeCachedApiTokenVerifier = (
   verifier: (token: string) => Promise<ApiAuthContext | null>,
   ttlSeconds = 60 * 5,
-): (token: string) => Promise<ApiAuthContext | null> => {
-  const cachedPositive = memCache({ ttl: ttlSeconds })(
-    async (token: string): Promise<ApiAuthContext> => {
-      const auth = await verifier(token);
-      if (!auth) throw unauthenticatedSentinel;
-      return auth;
-    },
-  );
-  return (token: string): Promise<ApiAuthContext | null> =>
-    cachedPositive(token).catch((err: unknown) => {
-      if (err === unauthenticatedSentinel) return null;
-      throw err;
-    });
-};
+): (token: string) => Promise<ApiAuthContext | null> =>
+  createValueTtlCache(verifier, { ttlMs: ttlSeconds * 1000 });
 
 const verifyAuth0 = (token: string): Promise<string | null> =>
   jwtVerify(token, Auth0JKWS, {
