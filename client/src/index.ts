@@ -5,14 +5,30 @@ import {
   inputToCacheKey,
   isEncrypted,
   jsonStableStringify,
+  sha256,
 } from "./crypto.ts";
 
-import { dirname } from "@std/path";
+import { dirname, join } from "@std/path";
 
 const writeStringToFile = (filePath: string, s: string) =>
   Deno.mkdir(dirname(filePath), { recursive: true }).then(() =>
     Deno.writeTextFile(filePath, s)
   );
+
+const writeStringAtomically = async (
+  filePath: string,
+  content: string,
+): Promise<void> => {
+  await Deno.mkdir(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+  try {
+    await Deno.writeTextFile(tmpPath, content);
+    await Deno.rename(tmpPath, filePath);
+  } catch (err) {
+    await Deno.remove(tmpPath).catch(() => {});
+    throw err;
+  }
+};
 
 const pathToCache = (name: string) => `.rmmbr/${name}.json`;
 const serialize = <Output>(x: Cache<Output>) =>
@@ -42,6 +58,7 @@ type AbstractCacheParams<F extends Func> = {
   write: (key: string, value: Awaited<ReturnType<F>>) => Promise<void>;
   forceWrite?: boolean;
   maxInMemKeys?: number;
+  ttl?: number;
 };
 
 type Cache<Output> = Record<string, Output>;
@@ -79,6 +96,99 @@ const makeLocalReadWrite = <Output>(name: string): {
   };
 };
 
+// --- Atomic per-key L1 disk cache (parallel-safe, TTL-aware) ---
+
+type DiskCacheEntry = {
+  value: CachedFunctionOutput;
+  expiresAt: number | null;
+};
+
+const safeEnvGet = (name: string): string | undefined => {
+  try {
+    return typeof Deno !== "undefined" ? Deno.env.get(name) : undefined;
+  } catch {
+    // Callers running without --allow-env fall back gracefully.
+    return undefined;
+  }
+};
+
+const resolveLocalDir = (
+  params: { localDir?: string },
+): string | undefined => {
+  if (params.localDir !== undefined) {
+    const trimmed = params.localDir.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  const fromEnv = safeEnvGet("RMMBR_LOCAL_DIR")?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+};
+
+const sanitizeCacheIdForPath = (cacheId: string): string => {
+  const sanitized = cacheId.replaceAll(/[^A-Za-z0-9._-]/g, "_");
+  if (sanitized.length === 0 || sanitized === "." || sanitized === "..") {
+    return sha256(cacheId);
+  }
+  return sanitized.length > 120
+    ? `${sanitized.slice(0, 80)}_${sha256(cacheId).slice(0, 16)}`
+    : sanitized;
+};
+
+const diskEntryPath = (
+  localDir: string,
+  cacheId: string,
+  key: string,
+): string =>
+  join(localDir, sanitizeCacheIdForPath(cacheId), `${sha256(key)}.json`);
+
+const readDiskEntry = async (
+  localDir: string,
+  cacheId: string,
+  key: string,
+): Promise<{ hit: true; value: CachedFunctionOutput } | { hit: false }> => {
+  const path = diskEntryPath(localDir, cacheId, key);
+  try {
+    const raw = await Deno.readTextFile(path);
+    const parsed = JSON.parse(raw) as DiskCacheEntry;
+    if (!parsed || typeof parsed !== "object" || !("value" in parsed)) {
+      return { hit: false };
+    }
+    if (
+      typeof parsed.expiresAt === "number" &&
+      Date.now() > parsed.expiresAt
+    ) {
+      await Deno.remove(path).catch(() => {});
+      return { hit: false };
+    }
+    return { hit: true, value: parsed.value };
+  } catch {
+    return { hit: false };
+  }
+};
+
+const writeDiskEntry = async (
+  localDir: string,
+  cacheId: string,
+  key: string,
+  value: CachedFunctionOutput,
+  ttl?: number,
+): Promise<void> => {
+  const path = diskEntryPath(localDir, cacheId, key);
+  const entry: DiskCacheEntry = {
+    value,
+    expiresAt: ttl !== undefined ? Date.now() + ttl * 1000 : null,
+  };
+  await writeStringAtomically(path, JSON.stringify(entry));
+};
+
+const deleteDiskEntry = async (
+  localDir: string,
+  cacheId: string,
+  key: string,
+): Promise<void> => {
+  const path = diskEntryPath(localDir, cacheId, key);
+  await Deno.remove(path).catch(() => {});
+};
+
 const writePromises = new Set<Promise<void>>();
 
 const enrollPromise = (writePromise: Promise<void>) => {
@@ -93,16 +203,23 @@ const abstractCache = <F extends Func>({
   write,
   forceWrite,
   maxInMemKeys = 100,
+  ttl,
 }: AbstractCacheParams<F>): F => {
-  const inMemory = new Map<string, ReturnType<F>>();
+  const inMemory = new Map<
+    string,
+    { promise: ReturnType<F>; storedAt: number }
+  >();
   const inFlight = new Map<string, ReturnType<F>>();
+
+  const isExpired = (storedAt: number): boolean =>
+    ttl !== undefined && Date.now() - storedAt > ttl * 1000;
 
   const setInMemory = (k: string, promise: ReturnType<F>) => {
     if (maxInMemKeys <= 0) return;
     if (inMemory.has(k)) {
       inMemory.delete(k);
     }
-    inMemory.set(k, promise);
+    inMemory.set(k, { promise, storedAt: Date.now() });
     while (inMemory.size > maxInMemKeys) {
       const oldest = inMemory.keys().next().value;
       if (oldest !== undefined) inMemory.delete(oldest);
@@ -110,11 +227,15 @@ const abstractCache = <F extends Func>({
   };
 
   const getFromMemory = (k: string): ReturnType<F> | undefined => {
-    if (!inMemory.has(k)) return undefined;
-    const promise = inMemory.get(k)!;
+    const entry = inMemory.get(k);
+    if (!entry) return undefined;
+    if (isExpired(entry.storedAt)) {
+      inMemory.delete(k);
+      return undefined;
+    }
     inMemory.delete(k);
-    inMemory.set(k, promise);
-    return promise;
+    inMemory.set(k, entry);
+    return entry.promise;
   };
 
   return ((...x: Parameters<F>) => {
@@ -141,7 +262,9 @@ const abstractCache = <F extends Func>({
         f(...x).then((y) => {
           enrollPromise(
             write(keyResult, y).catch((e) => {
-              console.error("failed writing to rmmbr cache", e);
+              if (!(e instanceof RmmbrUnauthorizedError)) {
+                console.error("failed writing to rmmbr cache", e);
+              }
             }),
           );
           const resolved = Promise.resolve(y) as ReturnType<F>;
@@ -236,37 +359,173 @@ export const memCache =
   };
 
 const localCache = (
-  { cacheId, customKeyFn, forceWrite, maxInMemKeys }: LocalCacheParams,
+  params: LocalCacheParams,
 ): CacheWrapper =>
-<F extends Func>(f: F): F =>
+<F extends Func>(f: F): F => {
+  const { cacheId, customKeyFn, forceWrite, maxInMemKeys, ttl } = params;
+  const localDir = resolveLocalDir(params);
+  if (localDir) {
+    return abstractCache({
+      forceWrite,
+      maxInMemKeys,
+      ttl,
+      key: inputToCacheKey<Parameters<F>>("", customKeyFn),
+      f,
+      read: (key) =>
+        readDiskEntry(localDir, cacheId, key).then((res) =>
+          res.hit ? res.value : Promise.reject(new Error("key not in cache"))
+        ) as ReturnType<F>,
+      write: (key, value) => writeDiskEntry(localDir, cacheId, key, value, ttl),
+    });
+  }
   // @ts-expect-error Promise+Awaited = nothing
-  abstractCache({
+  return abstractCache({
     forceWrite,
     maxInMemKeys,
+    ttl,
     key: inputToCacheKey<Parameters<F>>("", customKeyFn),
     f,
     ...makeLocalReadWrite<Awaited<ReturnType<F>>>(cacheId),
   });
+};
+
+// --- Resilience: retries with jitter + per-token 401 circuit breaker ---
 
 // deno-lint-ignore no-explicit-any
 type ServerParams = any;
 
 const defaultTimeoutMs = 1000;
+const defaultRetryDelaysMs: ReadonlyArray<number> = [200, 600];
 
 const resolveTimeoutMs = (params: CloudCacheParams): number =>
   params.timeoutMs ??
     (params.timeout !== undefined ? params.timeout * 1000 : defaultTimeoutMs);
 
-const readOkResponseText = (method: string) => async (x: Response) => {
-  const text = await x.text();
-  if (!x.ok) {
-    throw new Error(
-      `rmmbr ${method} HTTP ${x.status} ${x.statusText}${
-        text ? `: ${text.slice(0, 200)}` : ""
-      }`,
+const resolveRetryDelaysMs = (
+  params: CloudCacheParams,
+): ReadonlyArray<number> => params.retryDelaysMs ?? defaultRetryDelaysMs;
+
+export class RmmbrUnauthorizedError extends Error {
+  readonly status = 401;
+  constructor(message: string) {
+    super(message);
+    this.name = "RmmbrUnauthorizedError";
+  }
+}
+
+class RetryableHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "RetryableHttpError";
+    this.status = status;
+  }
+}
+
+const unauthorizedTokenKeys = new Set<string>();
+
+const tokenCircuitKey = (url: string, token: string): string =>
+  sha256(`${url}\0${token}`);
+
+/** Returns true if the given (url, token) pair tripped the 401 circuit breaker. */
+export const isTokenUnauthorized = (url: string, token: string): boolean =>
+  unauthorizedTokenKeys.has(tokenCircuitKey(url, token));
+
+/** Resets the in-process per-token 401 circuit breaker (useful in tests or after token rotation). */
+export const resetUnauthorizedTokens = (): void => {
+  unauthorizedTokenKeys.clear();
+};
+
+const tripUnauthorizedCircuit = (url: string, token: string): void => {
+  const key = tokenCircuitKey(url, token);
+  if (!unauthorizedTokenKeys.has(key)) {
+    unauthorizedTokenKeys.add(key);
+    console.error(
+      `rmmbr HTTP 401 Unauthorized for ${url}; disabling remote rmmbr requests for this token in the current process (falling back to local cache / passthrough).`,
     );
   }
-  return text;
+};
+
+const isRetryableError = (err: unknown): boolean => {
+  if (err instanceof RmmbrUnauthorizedError) return false;
+  if (err instanceof RetryableHttpError) return true;
+  if (err instanceof DOMException) return true;
+  if (err instanceof TypeError) return true;
+  if (err instanceof Error) {
+    return err.name === "TimeoutError" || err.name === "AbortError";
+  }
+  return false;
+};
+
+const jitteredDelayMs = (baseMs: number): number => {
+  if (baseMs <= 0) return 0;
+  return Math.round(baseMs * (0.75 + Math.random() * 0.5));
+};
+
+const sleepMs = (ms: number): Promise<void> =>
+  ms <= 0
+    ? Promise.resolve()
+    : new Promise((resolve) => setTimeout(resolve, ms));
+
+const readOkResponseText =
+  (url: string, token: string, method: string) => async (x: Response) => {
+    const text = await x.text();
+    if (!x.ok) {
+      const msg = `rmmbr ${method} HTTP ${x.status} ${x.statusText}${
+        text ? `: ${text.slice(0, 200)}` : ""
+      }`;
+      if (x.status === 401) {
+        tripUnauthorizedCircuit(url, token);
+        throw new RmmbrUnauthorizedError(msg);
+      }
+      if (x.status === 429 || x.status >= 500) {
+        throw new RetryableHttpError(x.status, msg);
+      }
+      throw new Error(msg);
+    }
+    return text;
+  };
+
+const postJsonWithResilience = async (
+  url: string,
+  token: string,
+  method: "set" | "get" | "kv:get" | "kv:set" | "kv:del" | "kv:mget",
+  params: ServerParams,
+  timeoutMs: number = defaultTimeoutMs,
+  retryDelaysMs: ReadonlyArray<number> = defaultRetryDelaysMs,
+): Promise<CachedFunctionOutput> => {
+  if (isTokenUnauthorized(url, token)) {
+    throw new RmmbrUnauthorizedError(
+      `rmmbr ${method} skipped: token previously returned HTTP 401`,
+    );
+  }
+
+  let lastError: unknown;
+  const maxAttempts = retryDelaysMs.length + 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ method, params }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await readOkResponseText(url, token, method)(response);
+      return parseWithDiagnostics(method)(text);
+    } catch (err) {
+      lastError = err;
+      if (attempt + 1 >= maxAttempts || !isRetryableError(err)) {
+        throw err;
+      }
+      await sleepMs(jitteredDelayMs(retryDelaysMs[attempt]));
+    }
+  }
+
+  throw lastError;
 };
 
 const callAPI = (
@@ -275,16 +534,9 @@ const callAPI = (
   method: "set" | "get",
   params: ServerParams,
   timeoutMs: number = defaultTimeoutMs,
+  retryDelaysMs: ReadonlyArray<number> = defaultRetryDelaysMs,
 ): Promise<CachedFunctionOutput> =>
-  fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ method, params }),
-    signal: AbortSignal.timeout(timeoutMs),
-  }).then(readOkResponseText(method)).then(parseWithDiagnostics(method));
+  postJsonWithResilience(url, token, method, params, timeoutMs, retryDelaysMs);
 
 const assertString = (
   s: string | null | undefined,
@@ -308,6 +560,7 @@ const setRemote =
       "set",
       { key, value, ttl: params.ttl, cacheId: params.cacheId },
       resolveTimeoutMs(params),
+      resolveRetryDelaysMs(params),
     );
 
 const getRemote = (params: CloudCacheParams) => (key: string) =>
@@ -317,6 +570,7 @@ const getRemote = (params: CloudCacheParams) => (key: string) =>
     "get",
     { key, cacheId: params.cacheId },
     resolveTimeoutMs(params),
+    resolveRetryDelaysMs(params),
   );
 
 export type CacheParams = LocalCacheParams | CloudCacheParams;
@@ -326,6 +580,8 @@ type LocalCacheParams = {
   forceWrite?: boolean;
   customKeyFn?: CustomKeyFn;
   maxInMemKeys?: number;
+  localDir?: string;
+  ttl?: number;
 };
 
 type CloudCacheParams = {
@@ -339,43 +595,90 @@ type CloudCacheParams = {
   maxInMemKeys?: number;
   timeout?: number;
   timeoutMs?: number;
+  localDir?: string;
+  retryDelaysMs?: number[];
 };
 
-/** Cache function results locally (file system) or remotely (rmmbr server), with optional encryption. */
+/** Cache function results locally (file system) or remotely (rmmbr server), with optional encryption and hybrid L1 disk caching. */
 export const cache = (params: CacheParams): CacheWrapper =>
   "token" in params ? cloudCache(params) : localCache(params);
 
+const maybeDecrypt = (
+  encryptionKey: string | undefined,
+  raw: CachedFunctionOutput,
+): Promise<CachedFunctionOutput> =>
+  encryptionKey
+    ? decrypt(encryptionKey)(raw).then(JSON.parse)
+    : Promise.resolve(raw);
+
 const cloudCache =
-  (params: CloudCacheParams): CacheWrapper => <F extends Func>(f: F): F =>
-    abstractCache({
+  (params: CloudCacheParams): CacheWrapper => <F extends Func>(f: F): F => {
+    const localDir = resolveLocalDir(params);
+    return abstractCache({
       forceWrite: params.forceWrite,
       maxInMemKeys: params.maxInMemKeys,
+      ttl: params.ttl,
       key: inputToCacheKey<Parameters<F>>(
         params.encryptionKey || "",
         params.customKeyFn,
       ),
       f,
-      read: (key) =>
-        getRemote(params)(key)
-          .then((value) =>
-            value
-              ? params.encryptionKey
-                ? decrypt(params.encryptionKey!)(value).then(
-                  JSON.parse,
-                )
-                : value
-              : Promise.reject(new Error())
-          ) as ReturnType<F>,
-      write: params.encryptionKey
-        ? async (key, value) =>
-          setRemote(params)(
-            key,
-            await encrypt(params.encryptionKey!)(
-              jsonStableStringify(value),
+      read: (async (key: string) => {
+        if (localDir) {
+          const disk = await readDiskEntry(localDir, params.cacheId, key);
+          if (disk.hit) {
+            return await maybeDecrypt(params.encryptionKey, disk.value);
+          }
+        }
+        const remoteVal = await getRemote(params)(key);
+        if (remoteVal === null || remoteVal === undefined) {
+          throw new Error("key not in cache");
+        }
+        if (localDir) {
+          enrollPromise(
+            writeDiskEntry(
+              localDir,
+              params.cacheId,
+              key,
+              remoteVal,
+              params.ttl,
+            ).catch(() => {}),
+          );
+        }
+        return await maybeDecrypt(params.encryptionKey, remoteVal);
+      }) as (key: string) => ReturnType<F>,
+      write: async (key: string, value: Awaited<ReturnType<F>>) => {
+        const storedValue = params.encryptionKey
+          ? await encrypt(params.encryptionKey)(jsonStableStringify(value))
+          : value;
+        const writes: Promise<unknown>[] = [];
+        if (localDir) {
+          writes.push(
+            writeDiskEntry(
+              localDir,
+              params.cacheId,
+              key,
+              storedValue,
+              params.ttl,
             ),
-          )
-        : setRemote(params),
+          );
+        }
+        writes.push(
+          setRemote(params)(key, storedValue).catch((err) => {
+            if (err instanceof RmmbrUnauthorizedError) return;
+            throw err;
+          }),
+        );
+        const results = await Promise.allSettled(writes);
+        const firstRejected = results.find(
+          (r): r is PromiseRejectedResult => r.status === "rejected",
+        );
+        if (firstRejected) {
+          throw firstRejected.reason;
+        }
+      },
     });
+  };
 
 // --- KV API ---
 
@@ -398,16 +701,9 @@ const kvCallAPI = (
   method: "kv:get" | "kv:set" | "kv:del" | "kv:mget",
   params: ServerParams,
   timeoutMs: number = defaultTimeoutMs,
+  retryDelaysMs: ReadonlyArray<number> = defaultRetryDelaysMs,
 ): Promise<CachedFunctionOutput> =>
-  fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ method, params }),
-    signal: AbortSignal.timeout(timeoutMs),
-  }).then(readOkResponseText(method)).then(parseWithDiagnostics(method));
+  postJsonWithResilience(url, token, method, params, timeoutMs, retryDelaysMs);
 
 const kvGetRaw = (params: CloudCacheParams) => (key: string) =>
   kvCallAPI(
@@ -416,6 +712,7 @@ const kvGetRaw = (params: CloudCacheParams) => (key: string) =>
     "kv:get",
     { key, cacheId: params.cacheId },
     resolveTimeoutMs(params),
+    resolveRetryDelaysMs(params),
   );
 
 const kvSetRaw =
@@ -426,6 +723,7 @@ const kvSetRaw =
       "kv:set",
       { key, value, ttl: params.ttl, cacheId: params.cacheId },
       resolveTimeoutMs(params),
+      resolveRetryDelaysMs(params),
     );
 
 const kvDelRaw = (params: CloudCacheParams) => (key: string) =>
@@ -435,6 +733,7 @@ const kvDelRaw = (params: CloudCacheParams) => (key: string) =>
     "kv:del",
     { key, cacheId: params.cacheId },
     resolveTimeoutMs(params),
+    resolveRetryDelaysMs(params),
   );
 
 const kvMgetRaw = (params: CloudCacheParams) => (keys: string[]) =>
@@ -444,6 +743,7 @@ const kvMgetRaw = (params: CloudCacheParams) => (keys: string[]) =>
     "kv:mget",
     { keys, cacheId: params.cacheId },
     resolveTimeoutMs(params),
+    resolveRetryDelaysMs(params),
   );
 
 const decryptValue = (encryptionKey: string) => (value: unknown) =>
@@ -455,44 +755,136 @@ const encryptValue = (encryptionKey: string) => (value: unknown) =>
   encrypt(encryptionKey)(jsonStableStringify(value));
 
 export const kvGet =
-  (params: CloudCacheParams) => (key: string): Promise<unknown> =>
-    kvGetRaw(params)(key).then((value) =>
-      value && params.encryptionKey
-        ? decryptValue(params.encryptionKey)(value)
-        : value
-    ).catch((e) => {
-      console.error("rmmbr kv:get failed; returning cache miss", e);
+  (params: CloudCacheParams) => async (key: string): Promise<unknown> => {
+    const localDir = resolveLocalDir(params);
+    if (localDir) {
+      const disk = await readDiskEntry(localDir, params.cacheId, key);
+      if (disk.hit) {
+        return disk.value && params.encryptionKey
+          ? await decryptValue(params.encryptionKey)(disk.value)
+          : disk.value;
+      }
+    }
+    try {
+      const value = await kvGetRaw(params)(key);
+      if (localDir && value !== null && value !== undefined) {
+        await writeDiskEntry(
+          localDir,
+          params.cacheId,
+          key,
+          value,
+          params.ttl,
+        ).catch(() => {});
+      }
+      return value && params.encryptionKey
+        ? await decryptValue(params.encryptionKey)(value)
+        : value;
+    } catch (e) {
+      if (!(e instanceof RmmbrUnauthorizedError)) {
+        console.error("rmmbr kv:get failed; returning cache miss", e);
+      }
       return null;
-    });
+    }
+  };
 
 export const kvSet =
-  (params: CloudCacheParams) => (key: string, value: unknown): Promise<void> =>
-    (params.encryptionKey
-      ? encryptValue(params.encryptionKey)(value).then((encrypted) =>
-        kvSetRaw(params)(key, encrypted)
-      )
-      : kvSetRaw(params)(key, value))
-      .then(() => {})
-      .catch((e) => {
+  (params: CloudCacheParams) =>
+  async (key: string, value: unknown): Promise<void> => {
+    const localDir = resolveLocalDir(params);
+    try {
+      const payload = params.encryptionKey
+        ? await encryptValue(params.encryptionKey)(value)
+        : value;
+      if (localDir) {
+        await writeDiskEntry(
+          localDir,
+          params.cacheId,
+          key,
+          payload,
+          params.ttl,
+        ).catch(() => {});
+      }
+      await kvSetRaw(params)(key, payload);
+    } catch (e) {
+      if (!(e instanceof RmmbrUnauthorizedError)) {
         console.error("rmmbr kv:set failed", e);
-      });
+      }
+    }
+  };
 
 export const kvDel =
-  (params: CloudCacheParams) => (key: string): Promise<void> =>
-    kvDelRaw(params)(key).then(() => {}).catch((e) => {
-      console.error("rmmbr kv:del failed", e);
-    });
+  (params: CloudCacheParams) => async (key: string): Promise<void> => {
+    const localDir = resolveLocalDir(params);
+    if (localDir) {
+      await deleteDiskEntry(localDir, params.cacheId, key);
+    }
+    try {
+      await kvDelRaw(params)(key);
+    } catch (e) {
+      if (!(e instanceof RmmbrUnauthorizedError)) {
+        console.error("rmmbr kv:del failed", e);
+      }
+    }
+  };
 
 export const kvMget =
-  (params: CloudCacheParams) => (keys: string[]): Promise<unknown[]> =>
-    kvMgetRaw(params)(keys).then((values) => {
+  (params: CloudCacheParams) => async (keys: string[]): Promise<unknown[]> => {
+    if (keys.length === 0) return [];
+    const localDir = resolveLocalDir(params);
+    const results: unknown[] = keys.map(() => null);
+    const missIndices: number[] = [];
+
+    if (localDir) {
+      const diskHits = await Promise.all(
+        keys.map((key) => readDiskEntry(localDir, params.cacheId, key)),
+      );
+      for (let i = 0; i < keys.length; i++) {
+        const hit = diskHits[i];
+        if (hit.hit) {
+          results[i] = hit.value && params.encryptionKey
+            ? await decryptValue(params.encryptionKey)(hit.value)
+            : hit.value;
+        } else {
+          missIndices.push(i);
+        }
+      }
+      if (missIndices.length === 0) return results;
+    } else {
+      for (let i = 0; i < keys.length; i++) missIndices.push(i);
+    }
+
+    const missKeys = missIndices.map((i) => keys[i]);
+    try {
+      const values = await kvMgetRaw(params)(missKeys);
       const parsed = (values as (string | null)[]).map((v) =>
         v ? JSON.parse(v) : null
       );
-      return params.encryptionKey
-        ? Promise.all(parsed.map(decryptValue(params.encryptionKey)))
-        : parsed;
-    }).catch((e) => {
-      console.error("rmmbr kv:mget failed; returning cache misses", e);
-      return keys.map(() => null);
-    });
+      await Promise.all(
+        parsed.map(async (rawVal, idx) => {
+          const origIdx = missIndices[idx];
+          if (rawVal === null || rawVal === undefined) {
+            results[origIdx] = null;
+            return;
+          }
+          if (localDir) {
+            await writeDiskEntry(
+              localDir,
+              params.cacheId,
+              keys[origIdx],
+              rawVal,
+              params.ttl,
+            ).catch(() => {});
+          }
+          results[origIdx] = params.encryptionKey
+            ? await decryptValue(params.encryptionKey)(rawVal)
+            : rawVal;
+        }),
+      );
+      return results;
+    } catch (e) {
+      if (!(e instanceof RmmbrUnauthorizedError)) {
+        console.error("rmmbr kv:mget failed; returning cache misses", e);
+      }
+      return results;
+    }
+  };

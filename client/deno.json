@@ -2,7 +2,10 @@
   "name": "@uri/rmmbr",
   "version": "0.1.8",
   "license": "MIT",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-cache": "./src/testCache/mod.ts"
+  },
   "imports": {
     "@std/path": "jsr:@std/path@^1",
     "@std/encoding/base64url": "jsr:@std/encoding@^1/base64url",

@@ -33,7 +33,7 @@ export const UPGRADE_URL = "https://hi.rmmbr.net/tokens";
 
 const PLAN_CACHE_TTL_SECONDS = 15 * 60;
 const STRIPE_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const USAGE_KEY_TTL_SECONDS = 40 * 24 * 60 * 60;
+export const USAGE_KEY_TTL_SECONDS = 40 * 24 * 60 * 60;
 
 const ALLOWED_ORIGINS = new Set([
   "https://hi.rmmbr.net",
@@ -78,10 +78,13 @@ export const handleCorsPreflight = (request: Request): Response =>
 
 export const getCurrentMonthKey = () => new Date().toISOString().slice(0, 7);
 
-const usageKey = (uid: string, month = getCurrentMonthKey()) =>
+export const usageKey = (uid: string, month = getCurrentMonthKey()) =>
   `usage:${uid}:${month}`;
 
-const planCacheKey = (uid: string) => `plan:${uid}`;
+export const planCacheKey = (uid: string) => `plan:${uid}`;
+
+export const parsePlanId = (raw: unknown): PlanId | null =>
+  raw === "free" || raw === "pro" || raw === "unlimited" ? raw : null;
 
 export const getMonthlyUsage = async (
   uid: string,
@@ -129,7 +132,9 @@ const stripeGet = async (path: string): Promise<any> => {
   });
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data?.error?.message || `Stripe request failed (${res.status})`);
+    throw new Error(
+      data?.error?.message || `Stripe request failed (${res.status})`,
+    );
   }
   return data;
 };
@@ -151,7 +156,9 @@ const stripePost = async (
   });
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data?.error?.message || `Stripe request failed (${res.status})`);
+    throw new Error(
+      data?.error?.message || `Stripe request failed (${res.status})`,
+    );
   }
   return data;
 };
@@ -263,7 +270,9 @@ const syncUserBillingFromStripe = async (
 
   if (sessionId) {
     const session = await stripeGet(
-      `checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=subscription`,
+      `checkout/sessions/${
+        encodeURIComponent(sessionId)
+      }?expand[]=subscription`,
     );
     const sessionUserId = session?.metadata?.userId ||
       session?.client_reference_id;
@@ -304,7 +313,9 @@ const syncUserBillingFromStripe = async (
     }
   } else if (customerId) {
     const subs = await stripeGet(
-      `subscriptions?customer=${encodeURIComponent(customerId)}&status=all&limit=10`,
+      `subscriptions?customer=${
+        encodeURIComponent(customerId)
+      }&status=all&limit=10`,
     );
     const candidates = (subs?.data || []).filter(isRmmbrSubscription);
     matchedSub = candidates.find((s: { status?: string }) =>
@@ -316,7 +327,9 @@ const syncUserBillingFromStripe = async (
     );
     for (const cust of customers?.data || []) {
       const subs = await stripeGet(
-        `subscriptions?customer=${encodeURIComponent(cust.id)}&status=all&limit=10`,
+        `subscriptions?customer=${
+          encodeURIComponent(cust.id)
+        }&status=all&limit=10`,
       );
       const candidates = (subs?.data || []).filter(isRmmbrSubscription);
       const active = candidates.find((s: { status?: string }) =>
@@ -350,12 +363,7 @@ const syncUserBillingFromStripe = async (
   });
 };
 
-export const getUserPlan = async (uid: string): Promise<PlanId> => {
-  const cached = await redisClient.get(planCacheKey(uid));
-  if (cached === "free" || cached === "pro" || cached === "unlimited") {
-    return cached;
-  }
-
+export const resolveUserPlanFromDb = async (uid: string): Promise<PlanId> => {
   const db = getInstantAdminDb();
   if (!db) return "free";
 
@@ -413,6 +421,12 @@ export const getUserPlan = async (uid: string): Promise<PlanId> => {
     console.error("Failed to resolve user plan:", err);
     return "free";
   }
+};
+
+export const getUserPlan = async (uid: string): Promise<PlanId> => {
+  const cached = parsePlanId(await redisClient.get(planCacheKey(uid)));
+  if (cached) return cached;
+  return await resolveUserPlanFromDb(uid);
 };
 
 const getBearerToken = (request: Request): string | null => {
@@ -477,7 +491,11 @@ export const handleBillingStatus = async (
     return jsonResponse(request, await buildStatusPayload(user, account));
   } catch (err) {
     console.error("handleBillingStatus error:", err);
-    return jsonResponse(request, { error: "Could not load billing status" }, 500);
+    return jsonResponse(
+      request,
+      { error: "Could not load billing status" },
+      500,
+    );
   }
 };
 
@@ -502,7 +520,9 @@ export const handleBillingSync = async (
     const updated = await syncUserBillingFromStripe(user, existing, sessionId);
     return jsonResponse(request, await buildStatusPayload(user, updated));
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not sync billing";
+    const message = err instanceof Error
+      ? err.message
+      : "Could not sync billing";
     console.error("handleBillingSync error:", err);
     return jsonResponse(request, { error: message }, 400);
   }
