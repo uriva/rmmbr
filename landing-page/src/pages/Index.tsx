@@ -6,17 +6,21 @@ import Features from "@/components/sections/Features";
 import CodeExample from "@/components/sections/CodeExample";
 import Pricing from "@/components/sections/Pricing";
 
-const Index: React.FC = () => {
+interface IndexProps {
+  onNavigate?: (path: string) => void;
+}
+
+const Index: React.FC<IndexProps> = ({ onNavigate }) => {
   return (
     <div className="min-h-screen bg-background">
-      <Navbar />
+      <Navbar onNavigate={onNavigate} />
       <main>
         <Hero />
         <Features />
         <CodeExample />
         <Pricing />
       </main>
-      <Footer />
+      <Footer onNavigate={onNavigate} />
     </div>
   );
 };

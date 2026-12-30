@@ -4,7 +4,11 @@ import { INSTANTDB_APP_URL } from "@/lib/links";
 import Button from "../ui-custom/Button";
 import { Menu, X } from "lucide-react";
 
-const Navbar: React.FC = () => {
+interface NavbarProps {
+  onNavigate?: (path: string) => void;
+}
+
+const Navbar: React.FC<NavbarProps> = ({ onNavigate }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
 
@@ -19,12 +23,40 @@ const Navbar: React.FC = () => {
     };
   }, []);
 
+  const isHome = typeof window !== "undefined" &&
+    (window.location.pathname === "/" || window.location.pathname === "");
+
   const navItems = [
-    { label: "Features", href: "#features" },
-    { label: "Code Examples", href: "#code-examples" },
-    { label: "Pricing", href: "#pricing" },
+    { label: "Features", href: isHome ? "#features" : "/#features" },
+    {
+      label: "Code Examples",
+      href: isHome ? "#code-examples" : "/#code-examples",
+    },
+    { label: "Pricing", href: isHome ? "#pricing" : "/#pricing" },
+    { label: "Blog", href: "/blog" },
     { label: "Tokens", href: "/tokens" },
   ];
+
+  const handleNavClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    href: string,
+    closeMobile = false,
+  ) => {
+    if (closeMobile) setIsOpen(false);
+    if (
+      !onNavigate ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey ||
+      href.startsWith("#") ||
+      href.startsWith("/#")
+    ) {
+      return;
+    }
+    e.preventDefault();
+    onNavigate(href);
+  };
 
   return (
     <header
@@ -36,7 +68,11 @@ const Navbar: React.FC = () => {
       )}
     >
       <div className="max-w-7xl mx-auto flex items-center justify-between">
-        <a href="#" className="flex items-center gap-2 z-10">
+        <a
+          href="/"
+          onClick={(e) => handleNavClick(e, "/")}
+          className="flex items-center gap-2 z-10"
+        >
           <span className="text-rmmbr-400 font-medium text-xl md:text-2xl">
             rmmbr
           </span>
@@ -48,6 +84,7 @@ const Navbar: React.FC = () => {
               <a
                 key={item.label}
                 href={item.href}
+                onClick={(e) => handleNavClick(e, item.href)}
                 className="text-muted-foreground hover:text-rmmbr-400 text-sm font-medium transition-colors"
               >
                 {item.label}
@@ -90,7 +127,7 @@ const Navbar: React.FC = () => {
                 key={item.label}
                 href={item.href}
                 className="text-foreground hover:text-rmmbr-400 text-lg font-medium transition-colors"
-                onClick={() => setIsOpen(false)}
+                onClick={(e) => handleNavClick(e, item.href, true)}
               >
                 {item.label}
               </a>
