@@ -97,7 +97,7 @@ export const blogPosts: BlogPost[] = [
       {
         type: "paragraph",
         text:
-          "The middle ground is a top-level skeleton hash. A lightweight scanner walks the file, strips comments, and replaces every function and method body with `{}` while leaving imports, exports, top-level declarations, and object/schema literals intact. The cache entry records both the full hash (fast path when the file didn't change at all) and the skeleton hash. If a teammate edits a function body inside a file that a test only imported at top level, the full hash changes, the skeleton hash matches, and the test stays a cache hit. If they touch a top-level constant, type-affecting export, or module-init call, the skeleton hash changes and the test re-runs.",
+          "The middle ground is a top-level skeleton hash. A lightweight scanner walks the file, strips comments, and replaces deferred function, arrow, and method bodies with canonical placeholders while leaving imports, exports, top-level declarations, IIFEs, class static blocks, and object/schema literals intact. The cache entry records both the full hash (fast path when the file didn't change at all) and the skeleton hash. If a teammate edits a function body inside a file that a test only imported at top level, the full hash changes, the skeleton hash matches, and the test stays a cache hit. If they touch a top-level constant, type-affecting export, or module-init call, the skeleton hash changes and the test re-runs.",
       },
       {
         type: "heading",
@@ -217,11 +217,12 @@ await runCachedTestsCli({
         type: "code",
         title: "Hybrid L1 disk + remote cache in @uri/rmmbr@0.2.0",
         language: "typescript",
-        code: `import { mem } from "jsr:@uri/rmmbr@0.2.0";
+        code: `import { cache } from "jsr:@uri/rmmbr@0.2.0";
 
-const cachedGeocode = mem({
+const cachedGeocode = cache({
   cacheId: "geo-v1",
-  token: Deno.env.get("RMMBR_TOKEN"),
+  url: "https://rmmbr.net",
+  token: Deno.env.get("RMMBR_TOKEN")!,
   localDir: ".rmmbr-cache", // or set RMMBR_LOCAL_DIR in CI
   ttl: 60 * 60 * 24 * 365,
 })(async (query: string) => {
